@@ -707,7 +707,7 @@ def liquidar(d: DatosDeclaracion, r: dict[str, Any] | None = None) -> Liquidacio
                     f"la sanción estimada es de {cop(sancion)}"
                     + (" (ya reducida al 50 % por el art. 640, si no te han sancionado por lo mismo en los últimos 2 años)" if d.control.sin_sanciones_ultimos_2_anios else "")
                     + (f", con la UVT {venc.fecha_presentacion.year} estimada porque la DIAN aún no la publica" if repo_reglas.uvt_provisional(venc.fecha_presentacion.year) else "")
-                    + ". Entre más pronto declares, menor es."
+                    + ". Entre más pronto declares, menor es. Si ya la presentaste, dime en el chat la fecha en que lo hiciste y recalculo con esa fecha."
                 ),
             )
         )

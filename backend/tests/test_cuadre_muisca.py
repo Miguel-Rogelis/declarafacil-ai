@@ -115,3 +115,33 @@ def test_limitadas_salen_de_las_casillas_aproximadas():
             esperado = min(c[exe] + c[ded], cupo, max(rl, 0))
             cupo -= esperado
             assert c[lim] == esperado, (anio, lim, c[lim], esperado)
+
+
+@pytest.mark.parametrize(
+    ("mensaje", "esperado"),
+    [("la presenté el 27 de agosto de 2026", "2026-08-27"),
+     ("fecha de presentación 27/08/2026", "2026-08-27"),
+     ("la voy a presentar el 2026-09-15", "2026-09-15"),
+     ("la declaré el 3 de septiembre del 2026", "2026-09-03")],
+)
+def test_el_chat_anota_la_fecha_de_presentacion(mensaje, esperado):
+    c = TestClient(app)
+    j = c.post("/api/chat", json={"mensaje": mensaje, "historial": [], "estado": {"anio_gravable": 2025}}).json()
+    assert j["respuestas"]["fecha_presentacion"] == esperado
+
+
+def test_sin_fecha_no_se_inventa():
+    c = TestClient(app)
+    j = c.post("/api/chat", json={"mensaje": "tengo 2 hijos y me pagaron 27 de intereses", "historial": [], "estado": {"anio_gravable": 2025}}).json()
+    assert j["respuestas"].get("fecha_presentacion") is None
+
+
+def test_presentada_a_tiempo_no_tiene_sancion():
+    """Una declaración ya presentada el día del vencimiento: con su fecha no hay sanción; sin fecha se calcula para hoy."""
+    reg = reglas.cargar(2025)
+    a_tiempo = construir_declaracion(SolicitudLiquidacion(anio_gravable=2025, respuestas=Respuestas(
+        salarios_no_reportados=94_000_000, ultimos_dos_digitos_nit="21", fecha_presentacion="2026-08-27")))
+    assert casillas(liquidar(a_tiempo, reg))[135] == 0
+    tarde = a_tiempo.model_copy(deep=True)
+    tarde.control.fecha_presentacion = tarde.control.fecha_presentacion.replace(month=11, day=23)
+    assert casillas(liquidar(tarde, reg))[135] > 0

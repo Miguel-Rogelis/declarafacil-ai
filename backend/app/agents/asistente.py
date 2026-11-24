@@ -58,7 +58,7 @@ log = logging.getLogger(__name__)
 
 # ---------- Campos que el chat puede anotar ----------
 
-Tipo = Literal["pesos", "entero", "digitos", "booleano", "item"]
+Tipo = Literal["pesos", "entero", "digitos", "booleano", "item", "fecha"]
 
 # clave → (campo en Respuestas, tipo, etiqueta, mínimo, máximo)
 CAMPOS: dict[str, tuple[str, Tipo, str, float, float]] = {
@@ -97,6 +97,7 @@ CAMPOS: dict[str, tuple[str, Tipo, str, float, float]] = {
     "ultimos_dos_digitos_cedula": ("ultimos_dos_digitos_nit", "digitos", "Dos últimos dígitos de tu cédula", 0, 99),
     "responsable_iva": ("responsable_iva", "booleano", "Responsable de IVA", 0, 1),
     "restar_componente_inflacionario": ("restar_componente_inflacionario", "booleano", "Restar el componente inflacionario de tus rendimientos", 0, 1),
+    "fecha_presentacion": ("fecha_presentacion", "fecha", "Fecha en que presentas (o presentaste) la declaración", 0, 0),
     "sancionado_ultimos_2_anios": ("sin_sanciones_ultimos_2_anios", "booleano", "Sancionado por declarar tarde en los últimos 2 años", 0, 1),
     "bien": ("bienes_adicionales", "item", "Bien", 1, 5e10),
     "deuda": ("deudas_adicionales", "item", "Deuda", 1, 5e10),
@@ -358,6 +359,19 @@ def aplicar(
             b = v if isinstance(v, bool) else str(v).strip().lower() in ("true", "si", "sí", "1")
             _poner(r, ruta, (not b) if clave == "sancionado_ultimos_2_anios" else b)
             hechas.append(Anotacion(clave=clave, etiqueta=etiqueta, valor="Sí" if b else "No"))
+        elif tipo == "fecha":
+            try:
+                f = item["valor"] if isinstance(item.get("valor"), date) else date.fromisoformat(str(item.get("valor", ""))[:10])
+            except ValueError:
+                continue
+            if not (2021 <= f.year <= date.today().year + 2):
+                continue
+            # La fecha tiene que salir de lo que escribió: el día en números o «hoy»
+            if verificar_cifras and str(f.day) not in re.findall(r"\d+", texto_usuario) and not re.search(r"\bhoy\b", norm(texto_usuario)):
+                rechazadas.append(etiqueta)
+                continue
+            _poner(r, ruta, f)
+            hechas.append(Anotacion(clave=clave, etiqueta=etiqueta, valor=f.strftime("%d/%m/%Y")))
         elif tipo == "item":
             concepto = str(item.get("concepto") or "").strip()[:80]
             if clave == "bien" and concepto:
@@ -406,7 +420,7 @@ def quitar(respuestas: Respuestas, items: list[dict[str, Any]]) -> tuple[Respues
         elif tipo == "entero" and _leer(r, ruta):
             _poner(r, ruta, None if clave == "declaraciones_previas" else 0)
             quitadas.append(etiqueta)
-        elif tipo == "digitos" and _leer(r, ruta):
+        elif tipo in ("digitos", "fecha") and _leer(r, ruta):
             _poner(r, ruta, None)
             quitadas.append(etiqueta)
     return r, quitadas
@@ -789,6 +803,35 @@ def correccion(mensaje: str, historial: list[MensajeHistorial]) -> list[dict[str
     return []
 
 
+_NOMBRES_MES = {m: i for i, m in enumerate(
+    ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"], start=1)}
+_NOMBRES_MES["setiembre"] = 9
+
+
+def _fecha_presentacion(msg: str) -> date | None:
+    """«La presenté el 27 de agosto», «la voy a presentar el 15/12/2026», «fecha de presentación: 2026-08-27», «la presento hoy».
+
+    Sin esa fecha se calcula como si se presentara hoy (y una declaración ya presentada a tiempo saldría con sanción)."""
+    if not re.search(r"\bpresent\w*|\bradic\w*|fecha de presentacion|\b(la )?(declare|subi|firme)\b", msg):
+        return None
+    hoy = date.today()
+    try:
+        m = re.search(r"\b(\d{1,2}) de (" + "|".join(_NOMBRES_MES) + r")(?: (?:de|del) (\d{4}))?\b", msg)
+        if m:
+            return date(int(m.group(3) or hoy.year), _NOMBRES_MES[m.group(2)], int(m.group(1)))
+        m = re.search(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b", msg)
+        if m:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        m = re.search(r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b", msg)
+        if m:
+            return date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+    except ValueError:  # 31 de febrero y similares
+        return None
+    if re.search(r"\bhoy\b", msg):
+        return hoy
+    return None
+
+
 def _extraer_datos(mensaje: str) -> list[dict[str, Any]]:
     """Datos de la declaración que el usuario escribió, con reglas. El periodo queda vacío si no lo dijo."""
     msg = norm(mensaje)
@@ -845,6 +888,9 @@ def _extraer_datos(mensaje: str) -> list[dict[str, Any]]:
         anotar.append({"campo": "responsable_iva", "valor": False})
     elif re.search(r"soy responsable de iva", msg):
         anotar.append({"campo": "responsable_iva", "valor": True})
+    f = _fecha_presentacion(msg)
+    if f:
+        anotar.append({"campo": "fecha_presentacion", "valor": f.isoformat()})
     # «No restes el componente inflacionario» / «déjalo como la sugerida» (casilla 59 en cero) o lo contrario
     if re.search(r"componente inflacionario", msg):
         if re.search(r"\bno\b(?! se\b)(?:\s+\w+){0,2}?\s+(rest|quit|descuent|apliq|tom|us)\w*|sin (restar|aplicar|el componente)|como (la|en la) (declaracion )?sugerida|dej\w*\b.{0,40}\ben (cero|0)\b", msg):

@@ -179,6 +179,7 @@ export interface Respuestas {
   retenciones_no_reportadas: number;
   rendimientos_financieros?: number;
   restar_componente_inflacionario?: boolean; // false: casilla 59 en cero, como la declaración sugerida
+  fecha_presentacion?: string | null; // AAAA-MM-DD; sin ella se calcula como si se presentara hoy
   compras_factura_electronica?: number;
   aportes_independiente?: number;
   dividendos_no_reportados: number;

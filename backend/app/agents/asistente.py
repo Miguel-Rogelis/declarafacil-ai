@@ -97,7 +97,7 @@ CAMPOS: dict[str, tuple[str, Tipo, str, float, float]] = {
     "ultimos_dos_digitos_cedula": ("ultimos_dos_digitos_nit", "digitos", "Dos últimos dígitos de tu cédula", 0, 99),
     "responsable_iva": ("responsable_iva", "booleano", "Responsable de IVA", 0, 1),
     "restar_componente_inflacionario": ("restar_componente_inflacionario", "booleano", "Restar el componente inflacionario de tus rendimientos", 0, 1),
-    "fecha_presentacion": ("fecha_presentacion", "fecha", "Fecha en que presentas (o presentaste) la declaración", 0, 0),
+    "fecha_presentacion": ("fecha_presentacion", "fecha", "Fecha en que presentas (o presentaste) la declaración (AAAA-MM-DD)", 0, 0),
     "sancionado_ultimos_2_anios": ("sin_sanciones_ultimos_2_anios", "booleano", "Sancionado por declarar tarde en los últimos 2 años", 0, 1),
     "bien": ("bienes_adicionales", "item", "Bien", 1, 5e10),
     "deuda": ("deudas_adicionales", "item", "Deuda", 1, 5e10),
@@ -360,9 +360,8 @@ def aplicar(
             _poner(r, ruta, (not b) if clave == "sancionado_ultimos_2_anios" else b)
             hechas.append(Anotacion(clave=clave, etiqueta=etiqueta, valor="Sí" if b else "No"))
         elif tipo == "fecha":
-            try:
-                f = item["valor"] if isinstance(item.get("valor"), date) else date.fromisoformat(str(item.get("valor", ""))[:10])
-            except ValueError:
+            f = _leer_fecha(item.get("valor"))
+            if f is None:
                 continue
             if not (2021 <= f.year <= date.today().year + 2):
                 continue
@@ -809,6 +808,21 @@ def correccion(mensaje: str, historial: list[MensajeHistorial]) -> list[dict[str
 _NOMBRES_MES = {m: i for i, m in enumerate(
     ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"], start=1)}
 _NOMBRES_MES["setiembre"] = 9
+
+
+def _leer_fecha(valor: Any) -> date | None:
+    """Una fecha como la escriba el modelo o el código: 2026-08-27, 27/08/2026, «27 de agosto de 2026»."""
+    if isinstance(valor, date):
+        return valor
+    texto = norm(str(valor or ""))
+    try:
+        if m := re.match(r"(\d{4})-(\d{1,2})-(\d{1,2})", texto):
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        if m := re.match(r"(\d{1,2})[/-](\d{1,2})[/-](\d{4})", texto):
+            return date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+    except ValueError:
+        return None
+    return _fecha_presentacion("presente el " + texto) if texto else None
 
 
 def _fecha_presentacion(msg: str) -> date | None:
@@ -1593,6 +1607,10 @@ async def _con_ia(t: TurnoChat, vp: Liquidacion | None, al_texto: AlTexto | None
     tocados = {a.get("campo") for a in plan.anotar + plan.simular + plan.quitar}
     if not plan.simular:
         reglas = _extraer_datos(t.mensaje) or correccion(t.mensaje, t.historial)
+        # La fecha de presentación la leen las reglas con certeza: si la encontraron, vale la de ellas
+        if any(x.get("campo") == "fecha_presentacion" for x in reglas):
+            plan.anotar = [a for a in plan.anotar if a.get("campo") != "fecha_presentacion"]
+            tocados.discard("fecha_presentacion")
         plan.anotar += [x for x in reglas if x.get("campo") not in tocados]
     # Respuestas cortas a la pregunta pendiente que el modelo no anotó
     if e.pregunta_pendiente:

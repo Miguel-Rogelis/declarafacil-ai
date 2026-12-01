@@ -163,3 +163,42 @@ def test_los_costos_del_negocio_siguen_siendo_costos():
     c = TestClient(app)
     j = c.post("/api/chat", json={"mensaje": "tuve costos de 20 millones en mi negocio", "historial": [], "estado": {"anio_gravable": 2025}}).json()
     assert j["respuestas"]["costos_independiente"] == 20_000_000
+
+
+def _turno(c, mensaje, estado, antes=""):
+    historial = [{"rol": "usuario", "texto": antes}] if antes else []
+    return c.post("/api/chat", json={"mensaje": mensaje, "historial": historial, "estado": estado}).json()
+
+
+def test_casa_heredada_sin_decir_cuando_pregunta_y_de_antes_es_solo_patrimonio():
+    c = TestClient(app)
+    j = _turno(c, "tengo otra casa que heredé, vale 84.097.459", {"anio_gravable": 2025})
+    assert j["respuestas"]["ganancias_ocasionales"]["herencia_porcion_heredero"] == 0 and not j["respuestas"]["bienes_adicionales"]
+    assert j["pregunta"]["temas"] == ["herencia_cuando"]
+    assert j["pregunta"]["partes"][0]["opciones"] == ["En 2025", "Antes de 2025"]
+    j = _turno(c, "Antes de 2025", {"anio_gravable": 2025, "respuestas": j["respuestas"], "pregunta_pendiente": j["pregunta"]},
+              antes="tengo otra casa que heredé, vale 84.097.459")
+    assert [(b["concepto"], b["valor"]) for b in j["respuestas"]["bienes_adicionales"]] == [("Casa", 84_097_459)]
+    assert j["respuestas"]["ganancias_ocasionales"]["herencia_porcion_heredero"] == 0
+
+
+def test_casa_heredada_en_el_anio_es_ganancia_ocasional_y_patrimonio():
+    c = TestClient(app)
+    j = _turno(c, "tengo otra casa que heredé, vale 84.097.459", {"anio_gravable": 2025})
+    j = _turno(c, "En 2025", {"anio_gravable": 2025, "respuestas": j["respuestas"], "pregunta_pendiente": j["pregunta"]},
+              antes="tengo otra casa que heredé, vale 84.097.459")
+    assert j["respuestas"]["ganancias_ocasionales"]["herencia_porcion_heredero"] == 84_097_459
+    assert [b["concepto"] for b in j["respuestas"]["bienes_adicionales"]] == ["Casa"]
+
+
+@pytest.mark.parametrize(
+    ("mensaje", "herencia"),
+    [("tengo otra casa que heredé hace años, vale 84.097.459", 0),
+     ("tengo un lote que heredé en 2019, vale 30 millones", 0),
+     ("heredé un apartamento de 200 millones en 2025", 200_000_000)],
+)
+def test_si_dice_cuando_heredo_no_pregunta(mensaje, herencia):
+    j = _turno(TestClient(app), mensaje, {"anio_gravable": 2025})
+    assert j["pregunta"] is None or j["pregunta"].get("temas") != ["herencia_cuando"]
+    assert j["respuestas"]["ganancias_ocasionales"]["herencia_porcion_heredero"] == herencia
+    assert len(j["respuestas"]["bienes_adicionales"]) == 1  # en los dos casos el bien va al patrimonio

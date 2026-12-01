@@ -903,6 +903,59 @@ def _extraer_datos(mensaje: str) -> list[dict[str, Any]]:
     return anotar
 
 
+_RE_HEREDO = re.compile(r"herencia|herede|heredamos|heredo|heredad\w*|legado|sucesion")
+_CAMPOS_HERENCIA = ("herencia", "herencia_vivienda", "herencia_otros_inmuebles")
+
+
+def _cuando_heredo(msg: str, anio: int | None, respuesta_corta: bool = False) -> str | None:
+    """«antes» si el bien heredado ya era suyo antes del año gravable, «este» si lo recibió en el año, None si no lo dijo."""
+    if re.search(r"\bantes\b|hace (\w+ )?(anos|ano|tiempo|rato|meses)|\bya (la|lo|las|los) (tenia|tengo)|de antes|anos atras|"
+                 r"tengo declarad|(la|lo) (declaro|declare|vengo declarando)|el ano pasado|desde hace", msg):
+        return "antes"
+    anios = [int(x) for x in re.findall(r"\b(19\d\d|20\d\d)\b", msg)]
+    if anio and anios:
+        if anio in anios:
+            return "este"
+        if all(a < anio for a in anios):
+            return "antes"
+    if re.search(r"este ano|recien|acabo de" + (r"|\bsi\b|en el ano" if respuesta_corta else ""), msg):
+        return "este"
+    return None
+
+
+def _herencia_de_bien(mensaje: str, anotar: list[dict[str, Any]], anio: int, p: PreguntaPendiente | None
+                      ) -> tuple[list[dict[str, Any]], PreguntaPendiente | None]:
+    """«Tengo otra casa que heredé, vale 84 millones»: si la heredó antes del año gravable es solo patrimonio;
+    si la recibió en el año también es ganancia ocasional. Si no dijo cuándo, se pregunta (antes se tomaba
+    siempre como herencia del año: ganancia ocasional y sin sumarla al patrimonio)."""
+    msg = norm(mensaje)
+    m = _RE_BIEN.search(msg)
+    if not _RE_HEREDO.search(msg) or not m:
+        return anotar, None
+    concepto = _BIENES[m.group(1)]
+    if concepto != "Criptomonedas" and _RE_EXTERIOR.search(msg):
+        concepto += " en el exterior"
+    suyos = [a for a in anotar if a.get("campo") in _CAMPOS_HERENCIA or a.get("campo") == "bien"]
+    valores = [v for v in (_a_float(a.get("valor")) for a in suyos) if v] or [x for x in numeros.cantidades(msg) if x >= 1000]
+    if not valores:
+        return anotar, None
+    valor = valores[0]
+    campo_go = next((a["campo"] for a in suyos if a.get("campo") in _CAMPOS_HERENCIA), "herencia")
+    resto = [a for a in anotar if a not in suyos]
+    cuando = _cuando_heredo(msg, anio)
+    if cuando == "antes":
+        return resto + [{"campo": "bien", "concepto": concepto, "valor": valor}], None
+    if cuando == "este":
+        return resto + [{"campo": campo_go, "valor": valor}, {"campo": "bien", "concepto": concepto, "valor": valor}], None
+    texto = (f"¿Esa {concepto.lower()} la recibiste por herencia en {anio} o ya la tenías de antes? "
+             f"Si fue en {anio} es ganancia ocasional; si es de antes, solo va en tu patrimonio.")
+    return resto, PreguntaPendiente(
+        texto=texto, temas=["herencia_cuando"], campo=campo_go, valor=valor, concepto=concepto,
+        intencion=p.intencion if p else None, rondas=p.rondas if p else 0,
+        partes=[ParteDePregunta(tema="herencia_cuando", texto=texto, opciones=[f"En {anio}", f"Antes de {anio}"])],
+    )
+
+
 def _respuesta_a_pendiente(mensaje: str, p: PreguntaPendiente, ya: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Lee respuestas cortas ("2", "al mes", "no", "termina en 21") según lo que el agente preguntó."""
     msg = norm(mensaje)
@@ -920,6 +973,13 @@ def _respuesta_a_pendiente(mensaje: str, p: PreguntaPendiente, ya: list[dict[str
             if concepto["campo"] in CAMPOS and CAMPOS[concepto["campo"]][1] == "pesos":
                 item["periodo"] = periodo_de(msg)
             salida.append(item)
+    if "herencia_cuando" in p.temas and p.valor and p.concepto and not campos_ya & {"bien", *_CAMPOS_HERENCIA}:
+        m_anio = re.search(r"\ben (20\d\d)\b", p.texto)
+        cuando = _cuando_heredo(msg, int(m_anio.group(1)) if m_anio else None, respuesta_corta=True)
+        if cuando == "este":
+            salida.append({"campo": p.campo or "herencia", "valor": p.valor})
+        if cuando:
+            salida.append({"campo": "bien", "concepto": p.concepto, "valor": p.valor})
     if _RE_NO_SE.search(msg):
         return salida
     if "valor" in p.temas and p.campo in CAMPOS and montos and not campos_ya:
@@ -1773,6 +1833,9 @@ async def responder(t: TurnoChat, al_texto: AlTexto | None = None) -> RespuestaC
         else:
             notas_venta.append(f"Vendiste {_con_articulo(concepto)} por menos de lo que te costó, así que no hay ganancia que declarar. Si ya no lo tenías al 31 de diciembre, no va en tu patrimonio.")
 
+    # 2b. Bienes heredados: ¿del año (ganancia ocasional + patrimonio) o de antes (solo patrimonio)?
+    plan.anotar, pregunta_herencia = _herencia_de_bien(t.mensaje, plan.anotar, plan.cambiar_anio or e.anio_gravable, p)
+
     # 3. Quitar y anotar
     r = e.respuestas
     r, quitadas = quitar(r, plan.quitar)
@@ -1795,7 +1858,7 @@ async def responder(t: TurnoChat, al_texto: AlTexto | None = None) -> RespuestaC
         if not uvt or bienes_exterior(r) <= 2000 * uvt:
             frases = [f for f in re.split(r"(?<=[.!?])\s+", respuesta) if "160" not in f]
             respuesta = " ".join(frases) or ("Listo, lo anoté en tu patrimonio." if hechas else "")
-    if pregunta_codigo and con_ia:
+    if (pregunta_codigo or pregunta_herencia) and con_ia:
         respuesta = ("Anoté lo demás." if hechas else "")  # la pregunta del código reemplaza lo que dijo el modelo
     partes.append(respuesta)
     partes.extend(notas_venta)
@@ -1825,7 +1888,7 @@ async def responder(t: TurnoChat, al_texto: AlTexto | None = None) -> RespuestaC
     descartados = descartes(t.mensaje, pendientes)
     todos_descartados = list(dict.fromkeys([*e.descartados, *descartados]))
     ya = list(dict.fromkeys([*e.ya_preguntado, *descartados]))
-    pregunta: PreguntaPendiente | None = pregunta_codigo or pregunta_venta or plan.pregunta
+    pregunta: PreguntaPendiente | None = pregunta_codigo or pregunta_venta or pregunta_herencia or plan.pregunta
     calcular = plan.calcular and not pregunta
     insiste = plan.insiste
     simulacion: Simulacion | None = None

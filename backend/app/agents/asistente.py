@@ -723,9 +723,12 @@ def _concepto_de(clausula: str) -> dict[str, Any] | None:
             return {"campo": "deuda", "concepto": "Crédito con el banco"}
         return {"campo": "deuda", "concepto": "Deuda"}
     campo = next((cp for patron, cp in _CONCEPTOS if re.search(patron, clausula)), None)
+    m = _RE_BIEN.search(clausula)
+    # «Un carro que me costó 84 millones» es un bien, no costos de trabajo independiente (el verbo «costó» queda como «costo»)
+    if campo == "costos_independiente" and m and not re.search(r"\bcostos\b|gastos? (del|de mi)", clausula):
+        campo = None
     if campo:
         return {"campo": campo}
-    m = _RE_BIEN.search(clausula)
     if m:
         concepto = _BIENES[m.group(1)]
         if concepto != "Criptomonedas" and _RE_EXTERIOR.search(clausula):

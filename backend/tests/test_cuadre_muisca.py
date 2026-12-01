@@ -145,3 +145,21 @@ def test_presentada_a_tiempo_no_tiene_sancion():
     tarde = a_tiempo.model_copy(deep=True)
     tarde.control.fecha_presentacion = tarde.control.fecha_presentacion.replace(month=11, day=23)
     assert casillas(liquidar(tarde, reg))[135] > 0
+
+
+@pytest.mark.parametrize(
+    ("mensaje", "concepto"),
+    [("tengo un carro que me costó 84.097.459", "Carro"),
+     ("la moto me costó 12 millones", "Moto")],
+)
+def test_lo_que_costo_un_bien_no_son_costos_de_independiente(mensaje, concepto):
+    c = TestClient(app)
+    j = c.post("/api/chat", json={"mensaje": mensaje, "historial": [], "estado": {"anio_gravable": 2025}}).json()
+    assert j["respuestas"].get("costos_independiente", 0) == 0
+    assert [b["concepto"] for b in j["respuestas"]["bienes_adicionales"]] == [concepto]
+
+
+def test_los_costos_del_negocio_siguen_siendo_costos():
+    c = TestClient(app)
+    j = c.post("/api/chat", json={"mensaje": "tuve costos de 20 millones en mi negocio", "historial": [], "estado": {"anio_gravable": 2025}}).json()
+    assert j["respuestas"]["costos_independiente"] == 20_000_000
